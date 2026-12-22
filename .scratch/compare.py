@@ -62,6 +62,7 @@ def compare(label, env, dirs=("main", "old"), must=True):
 seen, good = {}, True
 if mode == "system":
     good &= compare(sys.argv[4], {}, ("main",) if W else ("main", "old"))
+    if not W: compare("bogus TZ over localtime (info)", {"TZ": "Not/AZone"}, must=False)
     if W: compare(sys.argv[4] + " (old dates, info)", {}, ("old",), must=False)
     print(seen)
     if len(sys.argv) > 5: assert list(seen.values())[0] == sys.argv[5], "unexpected local time"
