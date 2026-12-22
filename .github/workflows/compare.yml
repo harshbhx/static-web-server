@@ -1,0 +1,89 @@
+name: compare-824
+on: { push: { branches: ["scratch/824-compare"] } }
+env: { BASE: f3c0ee64, NEW: 61c78f12, RUSTFLAGS: "--cfg tokio_unstable" }
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-musl }
+          - { os: windows-2025, target: x86_64-pc-windows-msvc, ext: .exe }
+          - { os: macos-26, target: aarch64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "${{ matrix.target }}" }
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools tzdata
+      - name: Build both
+        run: |
+          cp -r .scratch "$RUNNER_TEMP/s"; mkdir -p "$RUNNER_TEMP/b"
+          for r in BASE NEW; do
+            git checkout -q -f "${!r}"
+            cargo build --locked --release --features all --target ${{ matrix.target }} --bin static-web-server
+            cp target/${{ matrix.target }}/release/static-web-server${{ matrix.ext }} "$RUNNER_TEMP/b/$r${{ matrix.ext }}"
+          done
+          wc -c "$RUNNER_TEMP"/b/* | tee -a $GITHUB_STEP_SUMMARY
+      - name: TZ values
+        run: cd "$RUNNER_TEMP" && python3 s/compare.py b/BASE${{ matrix.ext }} b/NEW${{ matrix.ext }} env
+      - name: Linux /etc/localtime
+        if: always() && runner.os == 'Linux'
+        run: |
+          cd "$RUNNER_TEMP"
+          sudo ln -sf /usr/share/zoneinfo/America/New_York /etc/localtime
+          python3 s/compare.py b/BASE b/NEW system "localtime symlink" "2026-01-01 22:04:05"
+          sudo rm /etc/localtime; sudo cp /usr/share/zoneinfo/Asia/Kolkata /etc/localtime
+          python3 s/compare.py b/BASE b/NEW system "localtime regular file" "2026-01-02 08:34:05"
+          sudo rm /etc/localtime
+          python3 s/compare.py b/BASE b/NEW system "no localtime"
+          sudo ln -sf /usr/share/zoneinfo/Etc/UTC /etc/localtime
+      - name: Scratch container
+        if: always() && runner.os == 'Linux'
+        run: |
+          cd "$RUNNER_TEMP"; mkdir -p d/pub; echo x > d/pub/f; touch -d 2026-01-02T03:04:05Z d/pub/f
+          printf 'FROM scratch\nCOPY b /b\nCOPY d/pub /pub\n' > Dockerfile; docker build -q -t t .
+          go() { docker rm -f c >/dev/null 2>&1; docker run -d --name c -p 9911:8080 "${@:2}" t /b/$1 -a 0.0.0.0 -d /pub --directory-listing true >/dev/null
+            sleep 1; curl -s localhost:9911/ | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9:]{8}'; }
+          fail=0
+          chk() { l=$1; shift; a=$(go BASE "$@"); b=$(go NEW "$@"); echo "$l | chrono=$a jiff=$b"; [ -n "$a" ] && [ "$a" = "$b" ] || fail=1; }
+          Z=/usr/share/zoneinfo
+          chk "scratch, nothing set"
+          chk "scratch, TZ=Asia/Kolkata, no tzdata" -e TZ=Asia/Kolkata
+          chk "scratch, POSIX TZ" -e TZ=IST-5:30
+          chk "scratch, /etc/localtime mounted" -v $Z/Asia/Kolkata:/etc/localtime:ro
+          chk "scratch, zoneinfo mounted + TZ" -v $Z:$Z:ro -e TZ=Asia/Kolkata
+          exit $fail
+      - name: Windows system zone
+        if: always() && runner.os == 'Windows'
+        run: |
+          cd "$RUNNER_TEMP"; export MSYS_NO_PATHCONV=1
+          while IFS='|' read -r z w; do
+            tzutil /s "$z"; tzutil /g; echo
+            python3 s/compare.py b/BASE.exe b/NEW.exe system "$z" "$w"
+          done <<'X'
+          Eastern Standard Time|2026-01-01 22:04:05
+          India Standard Time|2026-01-02 08:34:05
+          W. Europe Standard Time|2026-01-02 04:04:05
+          UTC|2026-01-02 03:04:05
+          X
+      - name: macOS system zone
+        if: always() && runner.os == 'macOS'
+        run: |
+          cd "$RUNNER_TEMP"; ls -l /etc/localtime
+          sudo ln -sf /var/db/timezone/zoneinfo/America/New_York /etc/localtime; ls -l /etc/localtime
+          python3 s/compare.py b/BASE b/NEW system "localtime symlink" "2026-01-01 22:04:05"
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: taiki-e/install-action@v2
+        with: { tool: cargo-audit }
+      - run: |
+          for r in $BASE $NEW; do git checkout -q -f $r; echo "== $r"; cargo audit || true; done
+          for t in all x86_64-pc-windows-msvc x86_64-unknown-linux-musl aarch64-linux-android; do echo "== jiff tree $t"; cargo tree --features all --target $t -i jiff-tzdb 2>&1 | head; done
+          cargo tree --features all --target all -i chrono 2>&1 | head -3
