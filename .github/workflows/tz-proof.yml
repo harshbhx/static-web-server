@@ -1,0 +1,45 @@
+name: tz-proof
+on:
+  push:
+    branches: [ci/824-time]
+jobs:
+  proof:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUSTFLAGS: "--cfg tokio_unstable"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Format and lock file
+        run: cargo fmt --all -- --check && cargo metadata --locked --format-version 1 > /dev/null
+      - name: Listing tests pass
+        run: |
+          cargo test --locked --features all --test dir_listing
+          cargo test --locked --features all --lib directory_listing
+      - name: HTML test fails when the index shows UTC
+        if: runner.os != 'Windows'
+        run: |
+          sed -i.bak 's/Ok(offset) => utc.checked_to_offset(offset),/Ok(_) => Some(utc),/' src/directory_listing/file.rs
+          ! cmp -s src/directory_listing/file.rs src/directory_listing/file.rs.bak
+          if cargo test --locked --features all --test dir_listing > out.txt 2>&1; then echo "not caught"; exit 1; fi
+          grep -E "test result|FAILED|panicked" out.txt
+          grep -q "dir_listing_html_mtime_is_local_date_time ... FAILED" out.txt
+      - name: HTML test fails with a fixed winter offset
+        if: runner.os != 'Windows'
+        run: |
+          mv src/directory_listing/file.rs.bak src/directory_listing/file.rs
+          sed -i.bak 's/UtcOffset::local_offset_at(utc)/UtcOffset::local_offset_at(OffsetDateTime::UNIX_EPOCH)/' src/directory_listing/file.rs
+          ! cmp -s src/directory_listing/file.rs src/directory_listing/file.rs.bak
+          touch src/directory_listing/file.rs
+          if cargo test --locked --features all --test dir_listing > out.txt 2>&1; then echo "not caught"; exit 1; fi
+          grep -E "test result|FAILED|panicked" out.txt
+          grep -q "dir_listing_html_mtime_is_local_date_time ... FAILED" out.txt
