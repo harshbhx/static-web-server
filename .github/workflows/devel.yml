@@ -98,6 +98,7 @@ jobs:
       # SWS features for Cargo build
       CARGO_FEATURES: "--features=all"
     strategy:
+      fail-fast: false
       matrix:
         build:
           - pinned
